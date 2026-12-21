@@ -138,6 +138,8 @@ describe("authorization code flow", () => {
     expect(res.status).toBe(200);
     expect(html).toContain('type="password"');
     expect(html).not.toContain("<script>alert");
+    // Chrome checks form-action against the redirect after the POST too.
+    expect(res.headers.get("content-security-policy")).toContain("form-action 'self' https://claude.ai;");
   });
 
   test("rejects forged client ids and unregistered redirects", async () => {

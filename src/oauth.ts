@@ -315,6 +315,9 @@ export class OAuthServer {
          <button type="submit">Allow access</button>
        </form>`,
       status,
+      // Chrome applies form-action to the redirect that follows the POST, so
+      // the client's (already validated) redirect origin must be allowed too.
+      new URL(params.get("redirect_uri")!).origin,
     );
   }
 
@@ -322,7 +325,8 @@ export class OAuthServer {
     return this.html(`<h1>Garmin MCP</h1><p class="err">${esc(message)}</p>`, status);
   }
 
-  private html(body: string, status: number) {
+  private html(body: string, status: number, redirectOrigin?: string) {
+    const formAction = ["'self'", redirectOrigin].filter(Boolean).join(" ");
     return new Response(
       `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Garmin MCP</title>
@@ -341,7 +345,7 @@ export class OAuthServer {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
           "X-Frame-Options": "DENY",
-          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+          "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`,
           "Referrer-Policy": "no-referrer",
         },
       },
