@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { DEFAULT_BASE_URL, GarminClient } from "./garmin";
+import { OAuthServer } from "./oauth";
 import { createServer } from "./tools";
 
 const GARMIN_API_KEY = process.env.GARMIN_PERSONAL_API_KEY ?? "";
@@ -11,8 +12,35 @@ if (!GARMIN_API_KEY) {
   console.error("GARMIN_PERSONAL_API_KEY is not set");
   process.exit(1);
 }
-if (MCP_AUTH_TOKEN.length < 32) {
-  console.error("MCP_AUTH_TOKEN must be set and at least 32 characters (try: openssl rand -hex 32)");
+// OAuth is optional: enabled when PUBLIC_URL, OAUTH_PASSWORD and JWT_SECRET are set.
+const PUBLIC_URL = (process.env.PUBLIC_URL ?? "").replace(/\/+$/, "");
+const oauthVars = [PUBLIC_URL, process.env.OAUTH_PASSWORD, process.env.JWT_SECRET];
+let oauth: OAuthServer | undefined;
+if (oauthVars.every(Boolean)) {
+  try {
+    oauth = new OAuthServer({
+      publicUrl: PUBLIC_URL,
+      password: process.env.OAUTH_PASSWORD!,
+      jwtSecret: process.env.JWT_SECRET!,
+      allowedRedirectHosts: (process.env.OAUTH_ALLOWED_REDIRECT_HOSTS ?? "claude.ai,claude.com")
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean),
+    });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  }
+} else if (oauthVars.some(Boolean)) {
+  console.error("To enable OAuth set all of PUBLIC_URL, OAUTH_PASSWORD and JWT_SECRET");
+  process.exit(1);
+}
+
+// The static token is optional once OAuth is on, but if set it must be strong.
+if (MCP_AUTH_TOKEN ? MCP_AUTH_TOKEN.length < 32 : !oauth) {
+  console.error(
+    "Set MCP_AUTH_TOKEN (at least 32 characters, try: openssl rand -hex 32) and/or the OAuth variables",
+  );
   process.exit(1);
 }
 
@@ -26,14 +54,16 @@ const expectedDigest = createHash("sha256").update(MCP_AUTH_TOKEN).digest();
 export function isAuthorized(header: string | null): boolean {
   const match = header?.match(/^Bearer\s+(.+)$/i);
   if (!match) return false;
-  const digest = createHash("sha256").update(match[1]!.trim()).digest();
-  return timingSafeEqual(digest, expectedDigest);
+  const token = match[1]!.trim();
+  const digest = createHash("sha256").update(token).digest();
+  if (MCP_AUTH_TOKEN && timingSafeEqual(digest, expectedDigest)) return true;
+  return oauth?.verifyAccessToken(token) ?? false;
 }
 
 function unauthorized(): Response {
   return Response.json(
     { jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null },
-    { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="garmin-mcp"' } },
+    { status: 401, headers: { "WWW-Authenticate": oauth?.challenge ?? 'Bearer realm="garmin-mcp"' } },
   );
 }
 
@@ -62,6 +92,11 @@ const httpServer = Bun.serve({
 
     if (pathname === "/health") return new Response("ok");
 
+    if (oauth) {
+      const res = await oauth.handle(req);
+      if (res) return res;
+    }
+
     if (pathname === "/mcp" || pathname === "/mcp/") {
       if (!isAuthorized(req.headers.get("authorization"))) return unauthorized();
       try {
@@ -79,4 +114,7 @@ const httpServer = Bun.serve({
   },
 });
 
-console.log(`garmin-mcp listening on http://${httpServer.hostname}:${httpServer.port}/mcp`);
+console.log(
+  `garmin-mcp listening on http://${httpServer.hostname}:${httpServer.port}/mcp` +
+    (oauth ? ` (OAuth enabled for ${PUBLIC_URL})` : " (static bearer token only)"),
+);
